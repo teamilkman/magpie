@@ -723,7 +723,13 @@ func renew(ctx context.Context, name string, still func(Record) bool, good bool)
 	if r.Resource != "" {
 		form.Set("resource", r.Resource)
 	}
-	t, err := tokenRequest(ctx, r, form)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// The endpoint may spend the refresh token before its reply arrives.
+	// Finish the exchange and save its replacement even if the caller
+	// disconnects. Client bounds the exchange with its own timeout.
+	t, err := tokenRequest(context.WithoutCancel(ctx), r, form)
 	if err != nil {
 		var te *tokenError
 		if errors.As(err, &te) {
@@ -737,8 +743,7 @@ func renew(ctx context.Context, name string, still func(Record) bool, good bool)
 				return "", ErrExpired
 			}
 		}
-		// A caller that stopped waiting says nothing about the endpoint.
-		if errors.Is(err, errTokenTransport) && ctx.Err() == nil {
+		if errors.Is(err, errTokenTransport) {
 			r.RetryUnavailable = true
 			r.RetryAt = markRetry(name, r, 0)
 			return waiting(r, good, err)

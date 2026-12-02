@@ -2,6 +2,8 @@ package mcpauth_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -15,6 +17,57 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
+// A canceled call must leave the sign-in usable if the endpoint already
+// spent its refresh token and issued a new one.
+func TestRenewSavesRotatedTokenAfterCallerCancels(t *testing.T) {
+	home(t)
+	f := mcpauthtest.New(t)
+	f.SignIn(t, "resend")
+	old, _ := mcpauth.Get("resend")
+
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	if _, err := mcpauth.Renew(canceled, "resend", old.Access); !errors.Is(err, context.Canceled) {
+		t.Fatalf("renewal canceled before it started: %v", err)
+	}
+	if f.RefreshAsked() != 0 {
+		t.Fatal("a call canceled before renewal reached the token endpoint")
+	}
+
+	h := &heldTokenResponse{
+		base: http.DefaultTransport, entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	oldClient := mcpauth.Client
+	mcpauth.Client = &http.Client{Transport: h, Timeout: oldClient.Timeout}
+	t.Cleanup(func() { mcpauth.Client = oldClient })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := mcpauth.Renew(ctx, "resend", old.Access)
+		done <- err
+	}()
+	select {
+	case <-h.entered:
+	case err := <-done:
+		t.Fatalf("renewal ended before rotation: %v", err)
+	}
+	cancel()
+	close(h.release)
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("first renewal: %v", err)
+	}
+
+	cur, _ := mcpauth.Get("resend")
+	if _, err := mcpauth.Renew(t.Context(), "resend", cur.Access); err != nil {
+		t.Fatalf("next renewal after cancellation: %v (sign-in expired = %t)", err, mcpauth.StatusOf("resend", f.URL).Dead)
+	}
+	if after, _ := mcpauth.Get("resend"); after.Dead || after.Refresh == cur.Refresh || f.RefreshAsked() != 2 {
+		t.Fatal("next renewal did not save the new refresh token")
+	}
+}
+
 type heldTokenResponse struct {
 	base    http.RoundTripper
 	entered chan struct{}
@@ -27,6 +80,10 @@ func (h *heldTokenResponse) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil && r.URL.Path == "/oauth/token" {
 		h.once.Do(func() { close(h.entered) })
 		<-h.release
+		if err := r.Context().Err(); err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
 	}
 	return resp, err
 }

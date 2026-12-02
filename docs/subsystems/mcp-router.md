@@ -56,6 +56,7 @@ When a sign-in uses the user's own OAuth app and neither the resource nor its 40
 
 ## Constraints and failure behavior
 
+- [`mcpauth.renew`](../../internal/mcpauth/mcpauth.go) checks the caller's context before sending a refresh. Once sent, the exchange has its own HTTP timeout and can save the replacement tokens after the caller cancels. This keeps the sign-in usable when a server such as Resend spends the old refresh token before its reply arrives (`TestRenewSavesRotatedTokenAfterCallerCancels`).
 - Off means off: no tool is listed, a call says the router is off, and no server is started (`TestHubMCPOff`, `TestHubToolsAndCalls`).
 - magpie takes out only the `magpie` entry it wrote (`Applied.MCP`). An entry called magpie of the agent's own, or a Library server called magpie, keeps every server's own entry for that agent, said on the page.
 - A tool turned off in the Library is neither listed nor run, for every agent, including those that have no setting of their own for it.
